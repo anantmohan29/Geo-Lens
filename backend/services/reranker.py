@@ -82,6 +82,10 @@ ALPHA = {
     # TLD→country heuristic as TinEye, same noise floor; weight matched.
     # Fires when playwright + a chromium binary are present.
     "yandex_ris": 0.7,
+    # Local CLIP+FAISS lookup over GLDv2. Image-feature match (not TLD), so
+    # weighted higher than TinEye/Yandex and comparable to NER (a resolved
+    # landmark with coords + country is strong single-signal evidence).
+    "local_lookup": 0.9,
     # Flag / architecture / plate / driving-side signals will be added
     # once their detectors land; placeholders kept for completeness.
     "flag":      1.5,

@@ -42,7 +42,7 @@ from models.schemas import (  # noqa: E402
     VisionAnalysis,
 )
 from services import (  # noqa: E402
-    geocoding, geolocation, metadata, ner, osint, ranking, reranker,
+    geocoding, geolocation, local_lookup, metadata, ner, osint, ranking, reranker,
     script_detector, streetclip, tineye, vision_gemini, vision_ollama,
     vision_ocr, web_detection, yandex_ris,
 )
@@ -58,6 +58,7 @@ STREETCLIP_ENABLED      = os.environ.get("GEOLENS_STREETCLIP",      "1") != "0"
 SCRIPT_DETECTOR_ENABLED = os.environ.get("GEOLENS_SCRIPT_DETECTOR", "1") != "0"
 TINEYE_ENABLED          = os.environ.get("GEOLENS_TINEYE",          "1") != "0"
 YANDEX_RIS_ENABLED      = os.environ.get("GEOLENS_YANDEX_RIS",      "1") != "0"
+LOCAL_LOOKUP_ENABLED    = os.environ.get("GEOLENS_LOCAL_LOOKUP",    "1") != "0"
 # StreetCLIP firing thresholds — tightened after PLA-set regression where
 # AF/NP/MN peaked at 30–50% on Xinjiang landscape photos. Require a higher
 # top-1 mass AND a margin over top-2 so flat-ish distributions are filtered.
@@ -123,6 +124,8 @@ def providers():
         reverse_image.append("tineye")
     if YANDEX_RIS_ENABLED and yandex_ris.available():
         reverse_image.append("yandex_ris")
+    if LOCAL_LOOKUP_ENABLED and local_lookup.available():
+        reverse_image.append("local_lookup")
     return {
         "geolocation":   geolocation_providers,
         "vision":        vision_providers,
@@ -603,6 +606,72 @@ async def investigate(
         except Exception as e:
             log.exception("Yandex RIS lookup failed")
             notes.append(f"Yandex RIS failed: {e}")
+
+    # --- Local landmark lookup (CLIP + FAISS over GLDv2) ---
+    # Self-hosted reverse-image: OpenCLIP ViT-L/14 encodes the query image,
+    # FAISS retrieves the top-K nearest GLDv2 classes. Each hit carries a
+    # pre-resolved (lat, lon, country_code), so we get both a country prior
+    # (cos_sim-weighted) and, when confidence is high, a landmark:* pin.
+    # Guarded by available() so the pipeline still works before the index
+    # is built (set GEOLENS_LOCAL_LOOKUP=0 to force-disable).
+    if LOCAL_LOOKUP_ENABLED and local_lookup.available():
+        try:
+            lr = local_lookup.lookup(norm_bytes, top_k=10)
+            if lr.ok and lr.inferred_countries:
+                top_cc_ll = max(lr.inferred_countries, key=lr.inferred_countries.get)
+                top_p_ll = lr.inferred_countries[top_cc_ll]
+                m0 = lr.matches[0] if lr.matches else None
+                top_match_cc = (m0.get("country_code") or "").upper() if m0 else ""
+                top_cos = float(m0.get("cos_sim") or 0.0) if m0 else 0.0
+                notes.append(
+                    f"Local lookup: {len(lr.matches)} hits, "
+                    f"top_cc={top_cc_ll} ({top_p_ll:.0%}) entity={lr.top_entity or '-'} "
+                    f"(cos={top_cos:.2f}, entity_cc={top_match_cc or '-'})"
+                )
+                # Confidence = top inferred-country share. A diffuse distribution
+                # (ES 28% / IN 24% / IR 23% / PS 11% for Souq Waqif) drops below
+                # the reranker's MIN_CONFIDENCE=0.5 floor and is cleanly dropped;
+                # a spiked one (CN 99% for Mutianyu) fires at full weight. Keeps
+                # local_lookup from strong-voting a wrong country just because
+                # it had 10 matches.
+                extra_rerank_evidence.append(reranker.EvidenceItem(
+                    source="local_lookup",
+                    distribution=dict(lr.inferred_countries),
+                    confidence=float(top_p_ll),
+                    label=f"Local landmark: {lr.top_entity or top_cc_ll} ({top_p_ll:.0%})",
+                    detail=f"CLIP+FAISS kNN over GLDv2 ({len(lr.matches)} neighbours).",
+                ))
+                # Landmark-pin injection: only when the top match's country
+                # AGREES with the inferred-top country AND cos_sim ≥ 0.35.
+                # The agreement check catches the "one strong wrong-country
+                # match + many weaker right-country matches" failure mode
+                # (Red Square → Maidan Nezalezhnosti UA 0.86 single hit while
+                # inferred top is RU 63%; Souq Waqif → Shazdeh Garden IR 0.82
+                # single hit while inferred top is ES 28%). Without this, the
+                # tier-1 landmark pin pulls top-1 to the wrong country/coord.
+                if (m0 is not None and top_cos >= 0.35
+                        and top_match_cc and top_match_cc == top_cc_ll
+                        and m0.get("lat") is not None and m0.get("lon") is not None):
+                    predictions.append(GeoPrediction(
+                        lat=float(m0["lat"]), lon=float(m0["lon"]),
+                        confidence=float(top_cos),
+                        provider=f"landmark:{m0['class_name']}",
+                        rank=-1,
+                        place={
+                            "country_code": top_match_cc,
+                            "display_name": m0["class_name"],
+                        },
+                    ))
+                    predictions.sort(key=lambda x: (x.rank, -x.confidence))
+                    for i, p in enumerate(predictions):
+                        p.rank = i
+            elif lr.ok:
+                notes.append("Local lookup: no matches above threshold")
+            else:
+                notes.append(f"Local lookup failed: {lr.error}")
+        except Exception as e:
+            log.exception("Local lookup failed")
+            notes.append(f"Local lookup failed: {e}")
 
     # --- Bayesian re-ranker: country prior from language / watermark / emblem / NER ---
     rerank_info: dict | None = None

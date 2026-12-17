@@ -30,3 +30,11 @@ c2pa-python>=0.6
 # headless Chromium via Playwright. After pip install, you must also run
 # `playwright install chromium` once to fetch the user-local browser.
 playwright>=1.48
+# Local landmark reverse-image lookup — OpenCLIP ViT-L/14 encodes the
+# image, FAISS IVF-PQ retrieves nearest GLDv2 classes. Build the index
+# once with `python scripts/build_landmark_index.py`. pandas+pyarrow are
+# needed for the metadata parquet.
+open_clip_torch>=2.24
+faiss-cpu>=1.8
+pandas>=2.0
+pyarrow>=14.0

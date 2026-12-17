@@ -1,0 +1,5 @@
+# Development-only dependencies — tests, linting, bench tooling.
+# Install with:   pip install -r requirements-dev.txt
+# Runtime deps stay in requirements.txt so Docker images don't ship test code.
+pytest>=8.0
+pytest-asyncio>=0.24

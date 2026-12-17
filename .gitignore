@@ -1,0 +1,26 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+.DS_Store
+*.log
+
+# Python
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Backend runtime / data (never committed)
+backend/.venv/
+backend/uploads/
+backend/bench_cache/
+backend/landmark_index/
+backend/storage/*.sqlite3
+backend/storage/*.db
+
+# Claude Code / agent artefacts
+.claude/
+

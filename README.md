@@ -4,7 +4,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![React 18](https://img.shields.io/badge/react-18-61DAFB.svg?logo=react)](https://react.dev/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.162-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com/)
 
 GeoLens takes a photograph and tells you where on Earth it was taken, how confident it is, and *why* it believes what it believes. It does this by running the image through eleven complementary models and signals — some local, some cloud, some reverse-image-search — and fusing their votes with a Bayesian log-linear re-ranker. Every candidate carries the evidence trail that produced it.
@@ -27,6 +27,7 @@ The project started as a thin Gemini prompt wrapper. It is now a precision-first
 - [Project layout](#project-layout)
 - [Benchmarks](#benchmarks)
 - [Contributing](#contributing)
+- [Acknowledgments](#acknowledgments)
 - [License](#license)
 
 ---
@@ -412,8 +413,14 @@ Adversarial-set regressions block merge. Sub-kilometre median error on landmarks
 
 ---
 
+## Acknowledgments
+
+GeoLens began as a fork of [Free-AI-Things/Geo-Explorer](https://github.com/Free-AI-Things/Geo-Explorer) by [@maruf009sultan](https://github.com/maruf009sultan). The upstream project — a Gemini-powered chat-and-map interface — provided the original React skeleton and the GPL-3.0 license this repository continues under. The 11-signal precision stack, FastAPI backend, Bayesian re-ranker, and forensic-panel UI are built on top of that foundation; the full commit history shows the evolution.
+
+---
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GPL-3.0, inherited from the upstream project. See [LICENSE](LICENSE).
 
 Gemini, StreetCLIP, OpenCLIP, GeoCLIP, Qwen, FAISS, and Playwright are each distributed under their own terms; this repository does not redistribute their weights.

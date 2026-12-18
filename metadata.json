@@ -1,5 +1,5 @@
 {
-  "name": "Geo Explorer",
-  "description": "An interactive chat application that uses Gemini with Google Search and Maps grounding to find information about places. Upload an image, provide a description, and get detailed responses with a dynamic map view.",
+  "name": "GeoLens",
+  "description": "AI-powered photo geolocation and OSINT intelligence. Upload a photograph and GeoLens returns ranked candidate locations on a world map, each justified by verifiable evidence (EXIF GPS, visual clues, GeoCLIP image-to-GPS predictions), plus opt-in reverse-image search.",
   "requestFramePermissions": []
 }

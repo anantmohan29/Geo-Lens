@@ -1,10 +1,9 @@
 """Unicode-script → country prior.
 
 Runs over OCR output (vision.visible_text + scene_description) and returns
-a country-code probability distribution. Strong-signal scripts (Uyghur
-Arabic with Hanzi context, Tibetan, Mongolian traditional with Hanzi)
-pin specific CN regions; weaker signals (Hanzi, Cyrillic, Thai) give
-general country biases.
+a country-code probability distribution. Compound script hits (minority
+script plus majority script on the same sign) narrow country strongly;
+single-script hits (Hanzi, Cyrillic, Thai, …) give broader country biases.
 
 Fires as its own `EvidenceItem` (source="script") in the Bayesian re-ranker,
 so it can combine with StreetCLIP / NER evidence rather than overriding them.
@@ -60,10 +59,10 @@ def detect(visible_text: list[str] | None,
     """Scan OCR text + scene description for scripts and return the
     strongest country prior they imply. None if no informative script.
 
-    Order of checks is *most discriminative first* — once a strong signal
-    fires (Tibetan, Uyghur+Hanzi, Mongolian+Hanzi), we return it rather
-    than mix with weaker ones. Multi-script layering (both Hanzi AND
-    Tibetan on a border-region sign) is handled by the compound branches.
+    Order of checks is *most discriminative first* — once a strong
+    compound signal fires we return it rather than mix with weaker ones.
+    Multi-script layering (two writing systems on the same sign) is
+    handled by the dedicated compound branches below.
     """
     parts: list[str] = []
     if visible_text:
@@ -96,11 +95,12 @@ def detect(visible_text: list[str] | None,
         return ScriptEvidence(
             distribution={"CN": 0.95, "IN": 0.03, "BT": 0.02},
             confidence=0.95,
-            label="Tibetan + Hanzi (Xizang signal)",
+            label="Tibetan + Hanzi (compound script)",
             detail=f"{tibetan} Tibetan + {hanzi} Hanzi codepoint(s)",
         )
     if tibetan >= 2:
-        # Tibetan without Hanzi: still mostly PRC (Xizang), but BT/IN possible
+        # Tibetan without compound script — distribution leans CN but BT/IN
+        # are not ruled out.
         return ScriptEvidence(
             distribution={"CN": 0.82, "IN": 0.09, "BT": 0.07, "NP": 0.02},
             confidence=min(1.0, 0.65 + 0.03 * tibetan),
@@ -111,7 +111,7 @@ def detect(visible_text: list[str] | None,
         return ScriptEvidence(
             distribution={"CN": 0.95, "KZ": 0.02, "UZ": 0.02, "KG": 0.01},
             confidence=0.92,
-            label="Uyghur Arabic + Hanzi (Xinjiang signal)",
+            label="Uyghur orthography + Hanzi (compound script)",
             detail=f"Uyghur-specific vowels + {hanzi} Hanzi",
         )
     if uyghur:
@@ -126,7 +126,7 @@ def detect(visible_text: list[str] | None,
         return ScriptEvidence(
             distribution={"CN": 0.85, "MN": 0.15},
             confidence=0.85,
-            label="Mongolian traditional + Hanzi (Inner Mongolia signal)",
+            label="Mongolian traditional + Hanzi (compound script)",
             detail=f"{mongolian} Mongolian + {hanzi} Hanzi",
         )
     if mongolian >= 1:

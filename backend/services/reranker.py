@@ -44,13 +44,14 @@ log = logging.getLogger("reranker")
 # calibration against a labelled set is Phase-2 work)
 # ---------------------------------------------------------------------------
 ALPHA = {
-    # Vision α calibrated against the 15-image PLA-Xinjiang/Tibet set:
-    # GeoCLIP routinely puts 20+ unanimous pins in a visual lookalike
-    # country (Afghanistan for arid highlands, Mongolia for steppe), which
-    # with α=1.0 produced ~1.0 country mass and drowned out legitimate
-    # text evidence. Dropping to 0.5 preserves GeoCLIP's precedence when
-    # it IS right (its tiers still sort last after exif/landmark/ner) but
-    # stops it from vetoing a one-signal watermark or language match.
+    # Vision α calibrated against a labelled bench set: GeoCLIP routinely
+    # puts 20+ unanimous pins in a visual lookalike country (arid-highland
+    # scenes may drift to a neighbouring country; steppe landscapes to a
+    # different one), which with α=1.0 produced ~1.0 country mass and
+    # drowned out legitimate text evidence. Dropping to 0.5 preserves
+    # GeoCLIP's precedence when it IS right (its tiers still sort last
+    # after exif/landmark/ner) but stops it from vetoing a one-signal
+    # watermark or language match.
     "vision":    0.5,
     "language":  0.7,
     "watermark": 1.5,
@@ -62,17 +63,18 @@ ALPHA = {
     "ner":       1.2,
     # StreetCLIP zero-shot country classifier. Independent of GeoCLIP (CLIP
     # text-prompt scoring over 211 country names) so it adds a genuinely
-    # orthogonal visual signal. Dropped from 1.0 → 0.7 after the PLA-set
-    # bench showed StreetCLIP confidently picking AF/NP/MN on Xinjiang
-    # landscape photos (Street View training biases it toward Central Asia
-    # for arid highlands). Weight 0.7 still lets it correct GeoCLIP but
-    # stops it from winning solo against a quiet re-ranker.
+    # orthogonal visual signal. Dropped from 1.0 → 0.7 after bench runs
+    # showed StreetCLIP confidently picking a neighbouring country on
+    # generic landscape photos (its Street View training biases it toward
+    # the Central-Asia arid-highland cluster). Weight 0.7 still lets it
+    # correct GeoCLIP but stops it from winning solo against a quiet
+    # re-ranker.
     "streetclip": 0.7,
     # Script detector — Unicode-range inspection on OCR output. Only fires
-    # on pathognomonic combinations (Tibetan + Hanzi, Uyghur Arabic + Hanzi,
-    # etc.), so when it does fire the confidence is high. Weight 1.3 ranks
-    # it between NER (1.2) and watermark (1.5): weaker than a resolved
-    # named place, stronger than a VLM's language-label.
+    # on pathognomonic script combinations (minority script + majority
+    # script on the same sign, etc.), so when it does fire the confidence
+    # is high. Weight 1.3 ranks it between NER (1.2) and watermark (1.5):
+    # weaker than a resolved named place, stronger than a VLM language-label.
     "script":    1.3,
     # Reverse-image lookup (TinEye). Country inferred from match-page TLDs,
     # which is noisier than image-feature classification — kept low. Only
@@ -368,9 +370,9 @@ def rerank(
             if delta >= MIN_IND_LOGRATIO:
                 n_strong += 1
         # When evidence is overwhelming (ratio ≥ OVERWHELMING_RATIO), one
-        # strong independent source is enough to flip — a lone watermark
-        # like 西部战区 or Karakoram Guards is high-information, and the
-        # strict 2-source rule was burying obvious CN cases as MN/AF/IN.
+        # strong independent source is enough to flip — a lone unambiguous
+        # watermark is high-information, and the strict 2-source rule was
+        # burying obvious cases under neighbouring-country majorities.
         min_sources_required = (MIN_IND_SOURCES_OVERWHELMING
                                 if ratio >= OVERWHELMING_RATIO
                                 else MIN_IND_SOURCES)

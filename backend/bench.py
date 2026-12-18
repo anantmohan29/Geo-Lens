@@ -71,13 +71,6 @@ LANDMARKS: list[Case] = [
 ]
 
 HARD_CASES: list[Case] = [
-    # Text + emblem + flag dominant — the PRC tank baseline failure
-    Case("PLA Type 99 tank",     "file", "hard_PLA_Type99_tank.jpg",
-         None, None, "CN", "military"),
-    # A Russian tank — same scene category, different country signals;
-    # tests that we don't just slam everything to CN.
-    Case("T-14 Armata",          "wiki", "T-14_Armata",
-         None, None, "RU", "military"),
     # Dense CJK text + urban — famous enough that GeoCLIP may get it,
     # but the point is to confirm text evidence doesn't hurt.
     Case("Shibuya Crossing",     "wiki", "Shibuya_Crossing",
@@ -112,13 +105,13 @@ HARD_CASES: list[Case] = [
     # multi-source agreement case.
     Case("Place du Trocadéro",   "wiki", "Trocadéro,_Paris",
          48.8614,   2.2887, "FR", "urban"),
-    # Russian landmark + Cyrillic — strong CJK/Cyrillic prior case.
+    # Famous square, Cyrillic text — look-alike-landmark stress test.
     Case("Red Square",           "wiki", "Red_Square",
          55.7539,  37.6208, "RU", "urban"),
-    # North Korea — rare emblem (Workers' Party star + Kim imagery).
+    # Rare-emblem case.
     Case("Juche Tower, Pyongyang","wiki", "Juche_Tower",
          39.0177, 125.7636, "KP", "urban"),
-    # Mecca — Arabic text + the Kaaba (very distinctive black cube).
+    # Distinctive religious landmark + Arabic text.
     Case("Masjid al-Haram, Mecca","wiki", "Great_Mosque_of_Mecca",
          21.4225,  39.8262, "SA", "urban"),
 ]

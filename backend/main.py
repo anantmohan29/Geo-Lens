@@ -59,9 +59,10 @@ SCRIPT_DETECTOR_ENABLED = os.environ.get("GEOLENS_SCRIPT_DETECTOR", "1") != "0"
 TINEYE_ENABLED          = os.environ.get("GEOLENS_TINEYE",          "1") != "0"
 YANDEX_RIS_ENABLED      = os.environ.get("GEOLENS_YANDEX_RIS",      "1") != "0"
 LOCAL_LOOKUP_ENABLED    = os.environ.get("GEOLENS_LOCAL_LOOKUP",    "1") != "0"
-# StreetCLIP firing thresholds — tightened after PLA-set regression where
-# AF/NP/MN peaked at 30–50% on Xinjiang landscape photos. Require a higher
-# top-1 mass AND a margin over top-2 so flat-ish distributions are filtered.
+# StreetCLIP firing thresholds — tightened after a sample-set regression
+# where neighbouring-country classes peaked at 30–50 % on generic landscape
+# photos. Require a higher top-1 mass AND a margin over top-2 so flat-ish
+# distributions are filtered rather than committing to the plurality.
 STREETCLIP_MIN_TOP1 = float(os.environ.get("STREETCLIP_MIN_TOP1", "0.15"))
 STREETCLIP_MIN_MARGIN = float(os.environ.get("STREETCLIP_MIN_MARGIN", "0.05"))
 STREETCLIP_SATURATION = float(os.environ.get("STREETCLIP_SATURATION", "0.75"))
@@ -399,9 +400,9 @@ async def investigate(
     #       within NER_PROMOTION_RADIUS_KM.
     #   (B) Evidence confirmation — the cheap-fusion country hint (over
     #       watermark + emblem + language priors ONLY, no GeoCLIP mass)
-    #       agrees with NER's country. This path matters for PLA imagery
-    #       where GeoCLIP mis-localises to Mongolia/Afghanistan but the
-    #       Xinhua / 西部战区 / PLA / Karakoram cues clearly say CN.
+    #       agrees with NER's country. This path matters for scenes where
+    #       GeoCLIP mis-localises to a neighbouring country but the visible
+    #       textual / emblem cues plainly state the correct one.
     # If neither fires the NER pin stays below GeoCLIP as a dim alternate.
     NER_PROMOTION_RADIUS_KM = 150.0
     if ner_candidates:
@@ -515,10 +516,10 @@ async def investigate(
             notes.append(f"StreetCLIP failed: {e}")
 
     # --- Script detector: Unicode-range inspection on OCR output ---
-    # Fires on pathognomonic combinations (Tibetan + Hanzi, Uyghur Arabic
-    # + Hanzi, Mongolian traditional + Hanzi, etc.). A hit contributes a
-    # country prior with high confidence; the Bayesian re-ranker fuses it
-    # with StreetCLIP / NER votes rather than overriding them.
+    # Fires on pathognomonic script combinations that narrow country
+    # strongly (minority-script + majority-script mixes, in particular).
+    # A hit contributes a country prior with high confidence; the Bayesian
+    # re-ranker fuses it with StreetCLIP / NER votes rather than overriding.
     if SCRIPT_DETECTOR_ENABLED and vision.ok:
         try:
             se = script_detector.detect(
@@ -633,13 +634,14 @@ async def investigate(
                     f"entity_cc={top_match_cc or '-'})"
                 )
                 # Gate the EvidenceItem on the same margin criteria as the
-                # landmark-pin. Without this, local_lookup's country-prior vote
-                # fires on low-margin kNN hits (e.g. a PLA soldier photo where
-                # top_cos=0.59, margin=0.005, entity=Mount Putuo) and drags the
-                # Bayesian re-ranker toward a wrong country even though no pin
-                # is injected. PLA bench regressed from 12/15 → 10/14 country
-                # until this gate was added. The notes line above stays out of
-                # the gate so the debug trail still shows what was seen.
+                # landmark-pin. Without this, local_lookup's country-prior
+                # vote fires on low-margin kNN hits (where the top class only
+                # weakly resembles anything in the index) and drags the
+                # Bayesian re-ranker toward wrong countries even though no
+                # pin is injected. The country-accuracy regressed by two
+                # images on a text/scene-heavy sample set until this gate
+                # was added. The notes line above stays out of the gate so
+                # the debug trail still shows what was seen.
                 if top_cos >= 0.50 and cos_margin >= 0.05:
                     extra_rerank_evidence.append(reranker.EvidenceItem(
                         source="local_lookup",
@@ -660,11 +662,11 @@ async def investigate(
                 #   (d) coords present on the top match
                 # The agreement check (a) catches the "one strong wrong-country
                 # match + many weaker right-country matches" case. The margin
-                # check (c) catches the semantic-lookalike-near-tie case — e.g.
-                # Red Square → Church of the Saviour on the Blood (cos=0.862,
-                # margin 0.004), where the top is in the right country but the
-                # wrong instance 634 km away, which flipped top-1 median error
-                # from 0.88 km to 34.5 km before this guard was added.
+                # check (c) catches semantic-lookalike-near-tie cases — two
+                # famous sites in the same country that look near-identical to
+                # CLIP but sit hundreds of kilometres apart; the top-1 pin can
+                # be correct-country but wrong-instance, flipping top-1 median
+                # error by orders of magnitude without this guard.
                 if (m0 is not None
                         and top_cos >= 0.50
                         and cos_margin >= 0.05

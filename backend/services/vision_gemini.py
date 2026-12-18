@@ -91,7 +91,7 @@ exact shape:
   "vegetation": "<e.g. 'palm trees + tropical broadleaf', 'coniferous', 'arid scrub' or null>",
   "terrain": "<e.g. 'sandy coastal', 'alpine', 'rolling farmland' or null>",
   "climate_indicators": "<e.g. 'tropical humid', 'monsoon season', 'desert' or null>",
-  "vehicle_hints": "<e.g. 'left-hand traffic', 'yellow license plates', 'military vehicles PLA' or null>",
+  "vehicle_hints": "<e.g. 'left-hand traffic', 'yellow license plates', 'olive-drab military trucks' or null>",
   "landmark_candidates": ["<named places you are >70% confident about; empty if none>"],
   "hemisphere_hint": "<'northern'|'southern'|null based on sun angle, flora, etc.>",
   "reasoning": "<one short paragraph explaining what clues drove the above>"

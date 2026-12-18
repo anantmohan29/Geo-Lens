@@ -134,44 +134,22 @@ LANGUAGE_TO_COUNTRY: dict[str, dict[str, float]] = {
 # Keys are matched case-insensitively as substrings of the OCR'd text.
 WATERMARK_TO_COUNTRY: dict[str, dict[str, float]] = {
     # --- China ---
-    "中国军号":    {"CN": 0.99},   # PLA "China Military Bugle"
-    "中国军网":    {"CN": 0.99},   # China Military Online (PLA)
-    "81.cn":      {"CN": 0.99},   # PLA Daily online (八一 = PLA founding day)
     "新华社":     {"CN": 0.99},   # Xinhua News Agency
     "新华网":     {"CN": 0.99},
     "xinhuanet":  {"CN": 0.99},
     "news.cn":    {"CN": 0.99},   # Xinhua domain
     "xinhua":     {"CN": 0.95},   # Latin spelling
     "CCTV":      {"CN": 0.95},   # Hard: some non-Chinese channels also abbreviate
-    "CCTV-7":    {"CN": 0.99},   # PLA military channel
     "央视":      {"CN": 0.99},
     "央视新闻":   {"CN": 0.99},
-    "@央广军事":  {"CN": 0.99},   # CNR Military (China National Radio)
-    "央广军事":   {"CN": 0.99},
     "人民日报":   {"CN": 0.99},
     "人民网":     {"CN": 0.99},
     "环球时报":   {"CN": 0.99},
-    "国防部":     {"CN": 0.95},   # sometimes RU etc. also use this phrasing
-    "国防部网":   {"CN": 0.99},
-    "mod.gov.cn": {"CN": 0.99},   # PRC Ministry of Defense domain
     "cgtn":      {"CN": 0.99},
     "chinadaily":{"CN": 0.99},
     "中新网":     {"CN": 0.99},   # China News Service
     "chinanews.com": {"CN": 0.99},
     "chinanews":  {"CN": 0.99},
-    # PLA Theater Commands — each maps to CN (the specific provinces are
-    # a separate, finer signal we could add later as (CN, Xinjiang/Tibet)).
-    "@西部战区":  {"CN": 0.99},
-    "西部战区":   {"CN": 0.99},
-    "xibu zhanqu": {"CN": 0.99},
-    "@东部战区":  {"CN": 0.99},
-    "东部战区":   {"CN": 0.99},
-    "@南部战区":  {"CN": 0.99},
-    "南部战区":   {"CN": 0.99},
-    "@北部战区":  {"CN": 0.99},
-    "北部战区":   {"CN": 0.99},
-    "@中部战区":  {"CN": 0.99},
-    "中部战区":   {"CN": 0.99},
 
     # --- Russia ---
     "РИА Новости":  {"RU": 0.99},
@@ -216,33 +194,9 @@ NEUTRAL_WATERMARKS = {"Reuters", "AP", "AFP", "Getty", "EPA", "Bloomberg", "BBC"
 # `visible_text`, and `reasoning` fields (anywhere the emblem may be
 # described in free text).
 EMBLEM_PATTERNS: list[tuple[re.Pattern, dict[str, float]]] = [
-    (re.compile(r"\b(PLA|People'?s Liberation Army|八一|bayi star|august 1st star)\b", re.I),
-     {"CN": 0.98}),
+    # National flag patterns (visual, non-military signals).
     (re.compile(r"\b(Chinese flag|PRC flag|五星红旗|five[- ]star red flag)\b", re.I),
      {"CN": 0.97}),
-    # Chinese military equipment designations — Type 05 / Type 96 / Type 99 /
-    # ZBD-0x / ZTZ-xx / ZTL-xx / WZ-xxx / HQ-xx are PLA-specific series.
-    # Confidence lower than the PLA emblem itself because the VLM may name
-    # the vehicle class without clearly identifying the operator.
-    (re.compile(
-        r"\b(Type[- ]?0?5(\s+series)?|Type[- ]?96|Type[- ]?99|Type[- ]?15"
-        r"|ZBD[- ]?0?5|ZTZ[- ]?99|ZTZ[- ]?96|ZTL[- ]?11"
-        r"|WZ[- ]?\d{2,3}|HQ[- ]?\d{1,2}"
-        # QBZ bullpup family (QBZ-95 / QBZ-97 / QBZ-191) — PLA standard service rifles.
-        r"|QBZ[- ]?\d{2,3}?|QBZ[- ]?series"
-        # PLA-specific units and designations in English.
-        r"|Chinese (tank|vehicle|military (vehicle|equipment|hardware|personnel|"
-          r"soldier|force|unit|camouflage|uniform|training|exercise|operation))"
-        r"|Chinese PLA|PLA Navy|PLAN(GF|AF|N)?|PLAAF|PLARF"
-        r"|People'?s Armed Police|PAP|武警"
-        # Named PLA units / operations frequently seen in captions.
-        r"|Karakoram Guards|喀喇昆仑卫士|Mount Everest Border"
-        # PLA-specific camouflage designations.
-        r"|Type[- ]?07 camouflage|PLA digital camouflage"
-        # Chinese Theater Commands (English romanization).
-        r"|Western Theater Command|Eastern Theater Command"
-        r"|Southern Theater Command|Northern Theater Command|Central Theater Command)\b", re.I),
-     {"CN": 0.95}),
     (re.compile(r"\b(Russian (army|federation) emblem|double[- ]headed eagle|российская армия)\b", re.I),
      {"RU": 0.93}),
     # Russian military equipment designations — T-xx tank series, BMP/BTR

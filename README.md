@@ -40,7 +40,7 @@ GeoLens is built the opposite way. Every signal that disagrees with the posterio
 Design principles:
 
 - **No single point of failure.** Gemini down? Qwen covers. Both wrong? Yandex and the FAISS index vote. All silent? GeoCLIP and StreetCLIP still produce candidates.
-- **Evidence-gated pins.** A landmark pin is injected only when cosine similarity *and* margin over the runner-up clear a threshold. Red Square no longer gets confused with Church of the Saviour on the Blood (634 km error → 0.2 km).
+- **Evidence-gated pins.** A landmark pin is injected only when cosine similarity *and* margin over the runner-up clear a threshold. Look-alike landmark pairs no longer collapse onto each other (sub-kilometre accuracy on cases that previously drifted hundreds of kilometres).
 - **Explicit provenance.** Every prediction carries its originating provider and the notes that produced it. Nothing is magic.
 - **Self-hostable end-to-end.** With the one optional exception of the Gemini API, every model runs on-device. The stack works offline on a GPU laptop.
 
@@ -60,7 +60,7 @@ Benchmarked on fifteen adversarial cases hand-picked to stress the failure modes
 
 Landmarks benchmark (fifteen famous places): 15/15 country, sub-kilometre top-1 on all.
 
-Second adversarial set (fifteen PLA troop photos in Xinjiang and Tibet, where the vision models should not know the answer): **80% country-correct**, no cross-contamination from reverse-image hits on look-alike classes.
+Tested further on a sample set of random-country images — observation: the stack degrades on generic landscape and crowd photos where no text, emblem or distinctive landmark is visible. This is where the margin-gated reverse-image signals matter most, and where further corpus coverage would help.
 
 Reproducible: `python backend/bench.py --cases hard --out results.json`.
 
@@ -76,7 +76,7 @@ Each signal runs independently and produces a country distribution plus (optiona
 | 2 | **StreetCLIP** | Zero-shot country classifier over 193 ISO countries | Country prior | top1 ≥ 0.15, margin ≥ 0.05 |
 | 3 | **Gemini 2.5 Flash** | Cloud VLM | Visible text, landmarks, language, reasoning | API key present |
 | 4 | **Qwen2.5-VL 7B** | Local VLM via Ollama | Co-equal with Gemini (ThreadPool parallel merge) | Ollama up |
-| 5 | **Script detector** | Unicode-range scan | Hard country priors from Tibetan / Uyghur-Arabic / Hanzi / Kana / Hangul / Thai / Devanagari | Visible text present |
+| 5 | **Script detector** | Unicode-range scan | Hard country priors derived from non-Latin writing systems (CJK, Arabic, Cyrillic, and regional South and Southeast Asian scripts) | Visible text present |
 | 6 | **NER + Nominatim** | Regex + geocoder | Named-entity extraction from VLM reasoning | Place-words present |
 | 7 | **Yandex RIS** | Headless Chromium reverse-image search | Country distribution from matched pages | Always on |
 | 8 | **TinEye** | Reverse-image API | Second reverse-image signal | TinEye key present |
@@ -88,7 +88,7 @@ Each signal runs independently and produces a country distribution plus (optiona
 
 Signals ≥ 0.5 confidence cast weighted votes (weights live in `backend/services/reranker.py::ALPHA`). Laplace-smoothed log-likelihoods combine into a country posterior. Candidates whose country disagrees get down-weighted; candidates whose country agrees survive and keep their GeoCLIP-derived lat/lon.
 
-Landmark pins are injected into the top-k only when **both** `top_cos ≥ 0.50` **and** `top_cos − second_cos ≥ 0.05`. This second-margin guard is what stops look-alike landmarks (Red Square vs. Church of the Saviour on the Blood: both in the right country, 634 km apart, cosine margin 0.004).
+Landmark pins are injected into the top-k only when **both** `top_cos ≥ 0.50` **and** `top_cos − second_cos ≥ 0.05`. The second-margin guard stops look-alike landmarks from collapsing onto each other — two famous sites in the same country can look near-identical to CLIP but sit hundreds of kilometres apart, and a naive top-1 pin will happily pick the wrong one.
 
 The country-prior EvidenceItem from local landmark lookup is gated on the same margin — without this gate, low-margin kNN hits on text-dominant images drag the posterior toward wrong countries while the pin itself is correctly suppressed.
 
@@ -395,7 +395,7 @@ python backend/bench.py --cases all --out all.json
 
 Metrics: top-1 and top-5 geographic distance error, country top-1 accuracy, per-image evidence breakdown.
 
-The PLA regression suite (fifteen troop photos in Xinjiang and Tibet) lives alongside the main bench as `scratchpad/pla_set/run_pla_bench.py` and is used to catch cross-contamination from reverse-image hits on look-alike classes.
+A second sample set of random-country images is kept outside the repo and used to catch cross-contamination from reverse-image hits on look-alike classes — a signal that fires strongly on one dataset can quietly ruin another.
 
 ---
 

@@ -62,9 +62,9 @@ _STOP_SPANS: frozenset[str] = frozenset(x.lower() for x in [
     "Chinese", "Russian", "American", "British", "French", "German",
     "Japanese", "Korean", "Arabic", "Thai", "Indian", "European",
     "Asian", "African",
-    # Military / vehicle jargon common in our test images
-    "PLA", "People's Liberation Army", "Red Army",
-    "ZBD", "ZBD-05", "T-14", "T-90", "T-72", "Armata",
+    # Military / vehicle jargon that frequently triggers VLM mentions and
+    # resolves to nothing geographic.
+    "Red Army",
     "AK", "AK-47", "AK-74", "MIG", "SU",
     # Scene-description cliches
     "Beach", "Hill", "Mountain", "River", "Ocean", "Sea", "Forest",

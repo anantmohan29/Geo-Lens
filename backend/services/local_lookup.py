@@ -222,9 +222,9 @@ def _inferred_countries(matches: list[dict]) -> dict[str, float]:
     per country. This accomplishes two things at once:
 
       - Multiple matches in the same country still reinforce each other
-        (Mutianyu + Summer Palace + Lingering Garden all in CN → high CN),
+        (three landmarks in the same country → high country mass),
       - BUT a single strong top-1 match outweighs several weaker matches
-        in another country (V&A Waterfront at 0.80 for ZA beats two
+        in another country (e.g. V&A Waterfront at 0.80 for ZA beats two
         Brazilian coastal parks at 0.77, 0.75 for BR), because softmax
         concentrates almost all mass on the top few similarities.
 

@@ -24,3 +24,5 @@ backend/storage/*.db
 # Claude Code / agent artefacts
 .claude/
 
+
+.geolens-logs/

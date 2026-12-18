@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# GeoLens launcher — start, stop, status, logs for backend + frontend
+#
+# Usage:
+#   ./geolens start    launch both backend (:8000) and frontend (:5173)
+#   ./geolens stop     kill both
+#   ./geolens status   check what's running
+#   ./geolens logs     tail both log files
+#   ./geolens restart  stop, then start
+
+set -euo pipefail
+
+# Resolve repo root (where this script lives), independent of where you call it from
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BACKEND_DIR="$REPO_ROOT/backend"
+LOG_DIR="$REPO_ROOT/.geolens-logs"
+BACKEND_LOG="$LOG_DIR/backend.log"
+FRONTEND_LOG="$LOG_DIR/frontend.log"
+BACKEND_PID="$LOG_DIR/backend.pid"
+FRONTEND_PID="$LOG_DIR/frontend.pid"
+
+BACKEND_PORT=8000
+FRONTEND_PORT=5173
+
+mkdir -p "$LOG_DIR"
+
+# Colors for readable output
+G='\033[0;32m'; R='\033[0;31m'; Y='\033[0;33m'; B='\033[0;34m'; N='\033[0m'
+
+_pid_alive() {
+  local pid="$1"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+_read_pid() {
+  local file="$1"
+  [[ -f "$file" ]] && cat "$file" || echo ""
+}
+
+_port_in_use() {
+  local port="$1"
+  fuser "$port/tcp" 2>/dev/null | grep -q .
+}
+
+start_backend() {
+  local pid; pid=$(_read_pid "$BACKEND_PID")
+  if _pid_alive "$pid"; then
+    echo -e "${Y}backend already running${N} (pid $pid, port $BACKEND_PORT)"
+    return 0
+  fi
+  if _port_in_use "$BACKEND_PORT"; then
+    echo -e "${R}port $BACKEND_PORT already in use by another process${N}"
+    echo "  → run './geolens stop' or kill it manually: fuser -k $BACKEND_PORT/tcp"
+    return 1
+  fi
+  if [[ ! -x "$BACKEND_DIR/.venv/bin/uvicorn" ]]; then
+    echo -e "${R}backend venv not set up${N} — expected $BACKEND_DIR/.venv/bin/uvicorn"
+    return 1
+  fi
+  echo -e "${B}starting backend${N} → $BACKEND_LOG"
+  (
+    cd "$BACKEND_DIR"
+    nohup .venv/bin/uvicorn main:app --host 0.0.0.0 --port "$BACKEND_PORT" \
+      > "$BACKEND_LOG" 2>&1 &
+    echo $! > "$BACKEND_PID"
+  )
+  sleep 1
+  local pid; pid=$(_read_pid "$BACKEND_PID")
+  if _pid_alive "$pid"; then
+    echo -e "${G}backend up${N} (pid $pid)"
+  else
+    echo -e "${R}backend failed to start${N} — tail log:"
+    tail -20 "$BACKEND_LOG"
+    return 1
+  fi
+}
+
+start_frontend() {
+  local pid; pid=$(_read_pid "$FRONTEND_PID")
+  if _pid_alive "$pid"; then
+    echo -e "${Y}frontend already running${N} (pid $pid, port $FRONTEND_PORT)"
+    return 0
+  fi
+  if _port_in_use "$FRONTEND_PORT"; then
+    echo -e "${R}port $FRONTEND_PORT already in use${N}"
+    echo "  → run './geolens stop' or kill it manually: fuser -k $FRONTEND_PORT/tcp"
+    return 1
+  fi
+  if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
+    echo -e "${R}node_modules missing${N} — run 'npm install' in $REPO_ROOT first"
+    return 1
+  fi
+  echo -e "${B}starting frontend${N} → $FRONTEND_LOG"
+  (
+    cd "$REPO_ROOT"
+    nohup npm run dev > "$FRONTEND_LOG" 2>&1 &
+    echo $! > "$FRONTEND_PID"
+  )
+  sleep 2
+  local pid; pid=$(_read_pid "$FRONTEND_PID")
+  if _pid_alive "$pid"; then
+    echo -e "${G}frontend up${N} (pid $pid)"
+  else
+    echo -e "${R}frontend failed to start${N} — tail log:"
+    tail -20 "$FRONTEND_LOG"
+    return 1
+  fi
+}
+
+stop_one() {
+  local name="$1" pid_file="$2" port="$3"
+  local pid; pid=$(_read_pid "$pid_file")
+  if _pid_alive "$pid"; then
+    echo -e "${B}stopping $name${N} (pid $pid)"
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    _pid_alive "$pid" && kill -9 "$pid" 2>/dev/null || true
+  fi
+  # Catch any orphan on the port regardless of pid file
+  if _port_in_use "$port"; then
+    echo -e "${Y}clearing stale process on port $port${N}"
+    fuser -k "$port/tcp" 2>/dev/null || true
+  fi
+  rm -f "$pid_file"
+}
+
+cmd_start() {
+  start_backend
+  start_frontend
+  echo
+  echo -e "${G}GeoLens is up${N}"
+  echo "  • Backend API : http://127.0.0.1:$BACKEND_PORT"
+  echo "  • Frontend UI : http://127.0.0.1:$FRONTEND_PORT"
+  echo
+  echo "Open http://127.0.0.1:$FRONTEND_PORT in your browser."
+  echo "Logs:   ./geolens logs"
+  echo "Status: ./geolens status"
+  echo "Stop:   ./geolens stop"
+}
+
+cmd_stop() {
+  stop_one "backend"  "$BACKEND_PID"  "$BACKEND_PORT"
+  stop_one "frontend" "$FRONTEND_PID" "$FRONTEND_PORT"
+  echo -e "${G}all stopped${N}"
+}
+
+cmd_status() {
+  local bpid fpid
+  bpid=$(_read_pid "$BACKEND_PID")
+  fpid=$(_read_pid "$FRONTEND_PID")
+  if _pid_alive "$bpid"; then
+    echo -e "backend  ${G}RUNNING${N}  pid=$bpid  port=$BACKEND_PORT"
+  else
+    echo -e "backend  ${R}stopped${N}"
+  fi
+  if _pid_alive "$fpid"; then
+    echo -e "frontend ${G}RUNNING${N}  pid=$fpid  port=$FRONTEND_PORT"
+  else
+    echo -e "frontend ${R}stopped${N}"
+  fi
+  # Ollama check (optional dependency)
+  if command -v ollama >/dev/null 2>&1; then
+    if ollama list 2>/dev/null | grep -q qwen2.5vl; then
+      echo -e "ollama   ${G}running${N} (qwen2.5vl available)"
+    else
+      echo -e "ollama   ${Y}reachable, qwen2.5vl not pulled${N}"
+    fi
+  else
+    echo -e "ollama   ${Y}not installed${N} (Qwen VLM disabled)"
+  fi
+}
+
+cmd_logs() {
+  if [[ ! -f "$BACKEND_LOG" && ! -f "$FRONTEND_LOG" ]]; then
+    echo "no logs yet — start with './geolens start' first"
+    return 0
+  fi
+  echo "Ctrl+C to stop following logs (does NOT stop the app)"
+  echo "---"
+  tail -F "$BACKEND_LOG" "$FRONTEND_LOG" 2>/dev/null
+}
+
+cmd_restart() {
+  cmd_stop
+  sleep 1
+  cmd_start
+}
+
+case "${1:-}" in
+  start)   cmd_start ;;
+  stop)    cmd_stop ;;
+  status)  cmd_status ;;
+  logs)    cmd_logs ;;
+  restart) cmd_restart ;;
+  "")      echo "usage: $0 {start|stop|status|logs|restart}"; exit 1 ;;
+  *)       echo "unknown command: $1"; echo "usage: $0 {start|stop|status|logs|restart}"; exit 1 ;;
+esac

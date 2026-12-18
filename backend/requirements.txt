@@ -1,40 +1,66 @@
-fastapi>=0.115
-uvicorn[standard]>=0.32
-python-multipart>=0.0.9
-pydantic>=2.9
-python-dotenv>=1.0
-pillow>=10.0
-requests>=2.32
-geoclip>=1.2
-# NOTE: torch/torchvision are intentionally UNPINNED here. Install the
-# CUDA variant matching the host before `pip install -r requirements.txt`:
-#   pip install torch==2.12.0 torchvision==0.27.0 \
-#       --index-url https://download.pytorch.org/whl/cu130
-# On CPU-only hosts, omit the --index-url (PyPI's default is cu128/cpu).
+# GeoLens backend — pinned runtime dependencies.
+#
+# Install order on a fresh host:
+#   1. Create venv:            python -m venv .venv && source .venv/bin/activate
+#   2. CUDA torch (match host):
+#        pip install torch==2.12.0 torchvision==0.27.0 \
+#            --index-url https://download.pytorch.org/whl/cu130
+#      CPU-only hosts omit the --index-url (PyPI default is CPU wheels).
+#   3. Everything below:       pip install -r requirements.txt
+#   4. Playwright browser:     playwright install chromium
+#   5. exiftool CLI:           sudo apt install libimage-exiftool-perl   # Debian/Ubuntu
+#                              brew install exiftool                       # macOS
+#
+# Pinned on 2026-12-18. Float with care — transformers 5.x in particular
+# ships breaking renames every few minor versions.
+
+# --- Web framework ---
+fastapi==0.162.5
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+pydantic==2.14.4
+python-dotenv==1.2.4
+
+# --- Image + HTTP ---
+pillow==12.3.0
+requests==2.34.2
+
+# --- GeoCLIP base provider (CLIP-L/14 + 100K GPS gallery) ---
+geoclip==1.2.3
+
+# --- PyTorch (intentionally UNPINNED here — install CUDA variant first) ---
 torch
 torchvision
-# StreetCLIP (2nd GeoProvider) uses HF transformers + CLIPModel
-transformers>=4.44
-# RapidOCR is the local OCR fallback when all VLM providers fail
-rapidocr-onnxruntime>=1.3
-# Country-code reverse lookup for Bayesian re-ranker
-reverse_geocoder>=1.5.1
-# Gemini vision primary
-google-genai>=1.0
-# Metadata upgrade: richer EXIF (pyexiftool needs the `exiftool` CLI on PATH),
-# HEIF/HEIC/AVIF decode, and c2pa content-provenance read.
-pyexiftool>=0.5
-pillow-heif>=0.18
-c2pa-python>=0.6
-# Yandex reverse-image signal (free alternative to TinEye) — drives a
-# headless Chromium via Playwright. After pip install, you must also run
-# `playwright install chromium` once to fetch the user-local browser.
-playwright>=1.48
-# Local landmark reverse-image lookup — OpenCLIP ViT-L/14 encodes the
-# image, FAISS IVF-PQ retrieves nearest GLDv2 classes. Build the index
-# once with `python scripts/build_landmark_index.py`. pandas+pyarrow are
-# needed for the metadata parquet.
-open_clip_torch>=2.24
-faiss-cpu>=1.8
-pandas>=2.0
-pyarrow>=14.0
+
+# --- StreetCLIP (2nd GeoProvider, zero-shot country classifier) ---
+transformers==5.20.2
+safetensors==0.8.0
+
+# --- Local OCR fallback (fires only when all VLMs fail) ---
+rapidocr-onnxruntime==1.4.4
+
+# --- Reverse-geocode for Bayesian re-ranker country prior ---
+reverse_geocoder==1.5.1
+
+# --- Gemini 2.5 Flash primary vision ---
+google-genai==2.33.0
+
+# --- Metadata extraction: EXIF, HEIF/HEIC/AVIF, C2PA content-provenance ---
+PyExifTool==0.5.6
+pillow_heif==1.8.1
+c2pa-python==0.39.1
+
+# --- Yandex RIS reverse-image (free alternative to TinEye) ---
+playwright==1.66.0
+
+# --- Local landmark lookup: OpenCLIP ViT-L/14 + FAISS IVF-PQ over GLDv2 ---
+open_clip_torch==4.3.0
+faiss-cpu==1.16.1
+pandas==2.3.3
+pyarrow==25.0.1
+
+# --- Scientific/numeric stack (pulled transitively; pinned for safety) ---
+numpy==2.2.6
+scipy==1.15.3
+tqdm==4.70.1
+regex==2026.9.29

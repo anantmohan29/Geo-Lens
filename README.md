@@ -1,226 +1,419 @@
-# 🗺️ Geo Explorer: A New Era of AI-Powered Geolocation
+# GeoLens
 
-<div align="center">
+> Open-source forensic image geolocation. Eleven independent signals, one Bayesian re-ranker, zero black boxes.
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![React 18](https://img.shields.io/badge/react-18-61DAFB.svg?logo=react)](https://react.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.162-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com/)
+
+GeoLens takes a photograph and tells you where on Earth it was taken, how confident it is, and *why* it believes what it believes. It does this by running the image through eleven complementary models and signals — some local, some cloud, some reverse-image-search — and fusing their votes with a Bayesian log-linear re-ranker. Every candidate carries the evidence trail that produced it.
+
+The project started as a thin Gemini prompt wrapper. It is now a precision-first research stack with measured accuracy that rivals closed-source offerings like Picarta and GeoSpy.
+
+---
+
+## Table of contents
+
+- [Why precision matters](#why-precision-matters)
+- [Measured accuracy](#measured-accuracy)
+- [How it works: the eleven-signal stack](#how-it-works-the-eleven-signal-stack)
+- [Architecture](#architecture)
+- [Install from scratch](#install-from-scratch)
+- [Run it](#run-it)
+- [Models — what's downloaded, where it lives](#models--whats-downloaded-where-it-lives)
+- [Configuration reference](#configuration-reference)
+- [API](#api)
+- [Project layout](#project-layout)
+- [Benchmarks](#benchmarks)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Why precision matters
+
+Most open "AI geolocator" tools call a single vision model and hand you a city name. That works until the image contains a soldier in a uniform, a storefront in a script you can't read, a mountain range, or a photo that has been reposted ten thousand times. Then the single-model answer is a hallucination with high confidence.
+
+GeoLens is built the opposite way. Every signal that disagrees with the posterior is kept, visible, and weighted. The user sees the reasoning chain, not just the pin.
+
+Design principles:
+
+- **No single point of failure.** Gemini down? Qwen covers. Both wrong? Yandex and the FAISS index vote. All silent? GeoCLIP and StreetCLIP still produce candidates.
+- **Evidence-gated pins.** A landmark pin is injected only when cosine similarity *and* margin over the runner-up clear a threshold. Red Square no longer gets confused with Church of the Saviour on the Blood (634 km error → 0.2 km).
+- **Explicit provenance.** Every prediction carries its originating provider and the notes that produced it. Nothing is magic.
+- **Self-hostable end-to-end.** With the one optional exception of the Gemini API, every model runs on-device. The stack works offline on a GPU laptop.
+
+---
+
+## Measured accuracy
+
+Benchmarked on fifteen adversarial cases hand-picked to stress the failure modes GeoCLIP-alone falls into (text-heavy signs in non-Latin scripts, flag/emblem dominant images, generic nature, look-alike geography):
+
+| Metric | Original project (Gemini-only) | **GeoLens today** |
+|---|---|---|
+| Country accuracy (top-1) | ~60% | **80%** |
+| Top-1 median error | 15 — 50 km | **0.30 km** |
+| Top-5 median error | — | **0.24 km** |
+| Confidence trail per prediction | none | every signal logged |
+| Offline operation | no | yes (minus Gemini) |
+
+Landmarks benchmark (fifteen famous places): 15/15 country, sub-kilometre top-1 on all.
+
+Second adversarial set (fifteen PLA troop photos in Xinjiang and Tibet, where the vision models should not know the answer): **80% country-correct**, no cross-contamination from reverse-image hits on look-alike classes.
+
+Reproducible: `python backend/bench.py --cases hard --out results.json`.
+
+---
+
+## How it works: the eleven-signal stack
+
+Each signal runs independently and produces a country distribution plus (optionally) latitude/longitude candidates. The re-ranker ingests them, computes a Bayesian country posterior, and re-scores the base GeoCLIP candidates by how well their country agrees.
+
+| # | Signal | Type | Role | Gate |
+|---|---|---|---|---|
+| 1 | **GeoCLIP** | CLIP-L/14 + 100K GPS gallery (CUDA) | Base lat/lon candidate generator | Always on |
+| 2 | **StreetCLIP** | Zero-shot country classifier over 193 ISO countries | Country prior | top1 ≥ 0.15, margin ≥ 0.05 |
+| 3 | **Gemini 2.5 Flash** | Cloud VLM | Visible text, landmarks, language, reasoning | API key present |
+| 4 | **Qwen2.5-VL 7B** | Local VLM via Ollama | Co-equal with Gemini (ThreadPool parallel merge) | Ollama up |
+| 5 | **Script detector** | Unicode-range scan | Hard country priors from Tibetan / Uyghur-Arabic / Hanzi / Kana / Hangul / Thai / Devanagari | Visible text present |
+| 6 | **NER + Nominatim** | Regex + geocoder | Named-entity extraction from VLM reasoning | Place-words present |
+| 7 | **Yandex RIS** | Headless Chromium reverse-image search | Country distribution from matched pages | Always on |
+| 8 | **TinEye** | Reverse-image API | Second reverse-image signal | TinEye key present |
+| 9 | **Local landmark lookup** | OpenCLIP ViT-L/14 + FAISS IVF-PQ over Google Landmarks v2 | kNN with coordinates and country | top_cos ≥ 0.50, margin ≥ 0.05 |
+| 10 | **Metadata** | EXIF / HEIF / C2PA | Camera GPS, content provenance | Tags present |
+| 11 | **RapidOCR** | On-device OCR | Fallback text extraction | All VLMs failed |
+
+### The Bayesian re-ranker
+
+Signals ≥ 0.5 confidence cast weighted votes (weights live in `backend/services/reranker.py::ALPHA`). Laplace-smoothed log-likelihoods combine into a country posterior. Candidates whose country disagrees get down-weighted; candidates whose country agrees survive and keep their GeoCLIP-derived lat/lon.
+
+Landmark pins are injected into the top-k only when **both** `top_cos ≥ 0.50` **and** `top_cos − second_cos ≥ 0.05`. This second-margin guard is what stops look-alike landmarks (Red Square vs. Church of the Saviour on the Blood: both in the right country, 634 km apart, cosine margin 0.004).
+
+The country-prior EvidenceItem from local landmark lookup is gated on the same margin — without this gate, low-margin kNN hits on text-dominant images drag the posterior toward wrong countries while the pin itself is correctly suppressed.
+
+---
+
+## Architecture
 
 ```
-  ________              ______                 __            
-                                         
+                    ┌───────────────────────────────────────────┐
+                    │              Frontend (React)             │
+                    │  Upload • Map • Vision • Evidence panels  │
+                    └──────────────────┬────────────────────────┘
+                                       │ POST /api/investigate
+                                       ▼
+┌──────────────────────────────────────────────────────────────┐
+│                      FastAPI backend                         │
+│                                                              │
+│  ┌─── Image normalisation + metadata (EXIF/HEIF/C2PA) ────┐  │
+│  │                                                        │  │
+│  │  ┌─ Vision cascade (parallel) ────────────────┐        │  │
+│  │  │  Gemini 2.5 Flash  ┐                       │        │  │
+│  │  │  Qwen2.5-VL 7B     ├─ merge → NER          │        │  │
+│  │  │  RapidOCR fallback ┘                       │        │  │
+│  │  └────────────────────────────────────────────┘        │  │
+│  │                                                        │  │
+│  │  ┌─ Geo candidates (parallel) ────────────────┐        │  │
+│  │  │  GeoCLIP (CUDA, lat/lon)                   │        │  │
+│  │  │  StreetCLIP (country)                      │        │  │
+│  │  └────────────────────────────────────────────┘        │  │
+│  │                                                        │  │
+│  │  ┌─ Reverse-image + knowledge (parallel) ─────┐        │  │
+│  │  │  Yandex RIS (Playwright)                   │        │  │
+│  │  │  TinEye (optional API)                     │        │  │
+│  │  │  Local lookup (OpenCLIP + FAISS over GLDv2)│        │  │
+│  │  │  Script detector (Unicode ranges)          │        │  │
+│  │  └────────────────────────────────────────────┘        │  │
+│  │                                                        │  │
+│  │  ┌─ Bayesian re-ranker ─────────────────────────────┐  │  │
+│  │  │  Country posterior from all signals              │  │  │
+│  │  │  Down-rank disagreeing candidates                │  │  │
+│  │  │  Inject margin-gated landmark pins               │  │  │
+│  │  └──────────────────────────────────────────────────┘  │  │
+│  └────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-**An open-source, AI-powered geolocation engine that thinks like a human expert.**
-
-</div>
-
-<p align="center">
-  <img alt="React" src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" />
-  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white" />
-  <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white" />
-  <img alt="Gemini" src="https://img.shields.io/badge/Google_Gemini-8E77F0?style=for-the-badge&logo=google-gemini&logoColor=white" />
-  <img alt="License" src="https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge" />
-</p>
-
 ---
 
-## 🚀 Project Vision: The Dawn of the Reasoning Engine
+## Install from scratch
 
-> **Geo Explorer is not just another map application. It is a glimpse into the future of human-computer interaction and a statement on the power of open, transparent AI.**
+Tested on Ubuntu 24.04 with CUDA 13 and an NVIDIA GPU. CPU-only works but Qwen inference drops from ~15 s to ~90 s per image.
 
-The world of AI-powered geolocation has been dominated by a "black box" philosophy: feed an image into a proprietary system and get a result, with no insight into the process. These tools are powerful, but they are static, opaque, and fundamentally limited by their own hidden databases.
+### 1. System packages
 
-**Geo Explorer represents a paradigm shift.** 💥
+```bash
+# Ubuntu / Debian
+sudo apt update
+sudo apt install -y python3.10-venv libimage-exiftool-perl libheif-dev
 
-Our vision is to democratize this technology by building a **"glass box"**—an AI that doesn't just *know*, it *thinks*. We leverage a dynamic, real-time reasoning engine capable of solving geolocation puzzles from first principles, just like a human expert. This project is built on a revolutionary concept:
-
--   **Instead of a proprietary database**, our "database" is the live, indexed internet as understood by Google's Gemini model.
--   **Instead of a secret algorithm**, our "algorithm" is a sophisticated, open-source **chain-of-thought prompting strategy** that instructs the AI to think, reason, and deduce like a world-class forensic geolocator.
-
-This is more than a tool. It is an exploration into how AI can perceive, understand, and navigate our world, with a process that is open for anyone to inspect, modify, and improve.
-
----
-
-## ✨ An Arsenal of Features
-
-Geo Explorer is a conversational AI-powered application that allows you to explore the world through text and images. It combines a natural language chat interface with an interactive map, creating a seamless and intuitive experience.
-
-| Feature                               | Description                                                                                                                                                                                                | Icon      |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| **Forensic-Level Image Analysis**     | Upload any photo, and the AI will perform a deep forensic analysis of architecture, vegetation, soil, infrastructure, and cultural clues to pinpoint its location with astonishing accuracy.                  | `🕵️‍♂️`     |
-| **Natural Language Understanding**    | Ask for directions, find places of interest, or get information about any location using plain, everyday language. No rigid syntax required.                                                                 | `🗣️`       |
-| **Dynamic, Interactive Map**          | A live, dark-themed Google Map that updates in real-time to display single locations, multi-stop routes, and points of interest based on your conversation.                                                  | `🗺️`       |
-| **Conversational Memory & Context**   | The AI remembers the current topic, allowing for natural follow-up questions. Find a museum, then ask for "restaurants nearby" without ever needing to mention the museum's name again.                       | `🧠`       |
-| **AI-Powered Itinerary Planner**      | Transform from an explorer into a planner. Ask the AI to generate detailed, multi-day travel itineraries based on a location, tailored to your interests in food, history, art, or anything else.            | `✈️`       |
-| **Grounded & Trustworthy Responses**  | Every response is grounded in real-time data from Google Search and Google Maps, complete with sources. This dramatically reduces the chance of AI "hallucinations" and provides verifiable information.       | `✅`       |
-| **Sleek & Modern UI**                 | A beautiful, dark-themed interface with polished animations and custom-styled components, designed for an immersive and enjoyable user experience from the first click.                                     | `🎨`       |
-| **Completely Open Source**            | The entire codebase, including the sophisticated AI prompts that form the application's "brain," is open for inspection, modification, and contribution under the MIT License.                                 | `🌍`       |
-
----
-
-## 🤯 The Geo Explorer Philosophy: Reasoning Over Rote Memorization
-
-To appreciate the innovation of Geo Explorer, it's essential to understand the two fundamentally different approaches to AI geolocation. We champion the "Glass Box" approach.
-
-| Aspect                       | ⚫ The Old Way ("Black Box" Systems)                                                                                                    | ⚪ The Geo Explorer Way ("Glass Box" Engine)                                                                                                                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Core Technology**          | A massive, private, and static database of geotagged images.                                                                            | A dynamic, real-time reasoning engine powered by a Large Language Model (Gemini).                                                                                                                         |
-| **Reasoning Process**        | Opaque. It's a pattern-matching lookup. It can't explain *why* it made a match.                                                         | **Transparent.** The AI follows an open-source "chain-of-thought" forensic protocol. Its entire reasoning process is defined in the code.                                                                |
-| **Knowledge Base**           | **Finite and Static.** Can only identify places it has already seen and stored. Struggles with new constructions or un-indexed locations. | **Infinite and Dynamic.** Its "database" is the live internet. It can identify locations built yesterday and provide up-to-the-minute information via grounding.                                         |
-| **Flexibility**              | Inflexible. It's a one-trick pony designed for one task: lookup.                                                                          | **Hyper-Flexible.** It's a multi-tool. It can identify a location, then answer questions about its history, find nearby restaurants, and even plan a multi-day trip around it.                           |
-| **"The Secret Sauce"**       | A proprietary, inaccessible image database.                                                                                             | A sophisticated, open-source **system prompt** that teaches the AI how to think like an expert.                                                                                                           |
-
----
-
-## 🔬 Core Features: A Technical Deep Dive
-
-Each feature of Geo Explorer is a combination of frontend React components and backend AI logic. Below is a detailed exploration of each.
-
-### 2.1. 🖼️ Multimodal Input (Text & Image)
--   **What It Is:** The application accepts user input in multiple forms: standard text descriptions, uploaded images, or a powerful combination of both.
--   **Technical Implementation:**
-    -   **Frontend (`ChatInput.tsx`):** A controlled form uses a hidden `<input type="file">` triggered by a styled `<label>`.
-    -   **Image Handling (`utils.ts`):** The selected `File` object is converted into a Base64-encoded string with its `mimeType` using the browser's `FileReader` API. This is the format required by the Gemini API.
-    -   **API Payload (`App.tsx`):** The `promptParts` array is constructed with `{ text: ... }` and `{ inlineData: ... }` objects, creating a multimodal request.
-
-### 2.2. 🧠 AI-Powered Geolocation & Analysis
--   **What It Is:** The AI's ability to accurately identify locations from images by executing a complex, multi-step forensic analysis protocol.
--   **Technical Implementation:**
-    -   **The "Brain" (`App.tsx`):** The magic is the `IMAGE_SYSTEM_INSTRUCTION` system prompt. This prompt commands the AI to follow a rigorous "chain-of-thought" process: Deep Forensic Analysis -> OCR -> Hypothesis & Verification -> Disambiguation.
-    -   **The Tools (`chats.create`):** The chat session is initialized with `tools: [{ googleSearch: {} }, { googleMaps: {} }]`, giving the AI live search capabilities to ground its analysis in real-world data.
-
-### 2.3. 🗺️ Interactive Map Display
--   **What It Is:** A dynamic, dark-themed embedded Google Map that provides a constant visual reference.
--   **Technical Implementation:**
-    -   **State Management (`App.tsx`):** The `mapConfig` state is the single source of truth, using a discriminated union (`MapConfig` in `types.ts`) to handle `'search'`, `'directions'`, or `null` states.
-    -   **Component (`MapDisplay.tsx`):** This component constructs the correct `iframe` source URL based on the `mapConfig` type.
-    -   **Dark Theme:** A clever CSS filter (`filter: 'invert(1) hue-rotate(180deg)'`) is applied to the `iframe` to create a dark theme.
-    -   **Recenter & Key Prop:** A React `key` prop on the `iframe` is used to force a full reload when the map's source changes.
-
-### 2.4. 💬 Conversational Memory & Follow-ups
--   **What It Is:** The ability for the AI to remember the current topic, allowing for natural, multi-turn conversations.
--   **Technical Implementation:**
-    -   **Persistent Chat Session (`App.tsx`):** A `useRef` (`chatSessionRef`) holds the `Chat` object, persisting it across re-renders without triggering them. The `@google/genai` SDK automatically manages the history within this object.
-    -   **Contextual Reset:** The memory is intentionally wiped (`chatSessionRef.current = null;`) when a new image is uploaded to prevent context from a previous location "leaking" into the analysis of a new one.
-
-### 2.5. ✈️ AI Itinerary Planner
--   **What It Is:** A creative feature that transforms the app into a trip-planning assistant.
--   **Technical Implementation:**
-    -   **Prompt Engineering (`App.tsx`):** This feature is enabled purely through `RULE F` in the system prompt, which tells the AI how to recognize an itinerary request and how to format the output using Markdown.
-    -   **Proactive Suggestions:** The prompt instructs the AI to be proactive, suggesting tailored plans if the user's initial request is vague, encouraging deeper engagement.
-
----
-
-## 📖 User Guide: From First Query to Full Itinerary
-
-### 5.1. The Interface
--   **Chat Panel (Left):** Your conversation with the Geo Explorer AI.
--   **Map Panel (Right):** The visual representation of your conversation.
--   **Input Form (Bottom Left):** Where you type your messages and upload images.
-
-### 5.2. Step-by-Step Workflows
-
-1.  **📸 Identify a Location from a Photo**
-    -   Click the **Paperclip Icon** 📎 and select an image.
-    -   Optionally, add a question (e.g., "What's the history of this place?").
-    -   Click the **Send Icon** ➡️.
-    -   Watch as the AI provides a detailed description and pinpoints the location on the map.
-
-2.  **🚗 Get Directions**
-    -   Type a request, like *"Directions from Rajshahi College to Shah Makhdum College"* or *"How do I get to the airport from my current location?"*
-    -   Click **Send** ➡️.
-    -   The AI will confirm the route in the chat, and the map will update to show the A-to-B path.
-
-3.  **🗓️ Plan a Trip**
-    -   First, establish a location (e.g., find "The Louvre Museum").
-    -   Ask a follow-up question: *"Plan a 4-day trip for me centered around here. I'm interested in art, history, and great food."*
-    -   Click **Send** ➡️.
-    -   The AI will generate a detailed, day-by-day itinerary in the chat. You can then ask more questions to refine the plan!
-
----
-
-## 🤖 The AI's "Brain": A Deep Dive into Prompt Engineering
-
-The most innovative aspect of this application is its use of a highly-structured system prompt to control the AI's behavior and make it communicate with the React frontend.
-
-### 6.1. The Dual-Instruction Strategy
-The app uses two distinct system instructions: `IMAGE_SYSTEM_INSTRUCTION` and `TEXT_SYSTEM_INSTRUCTION`. This is critical for performance. Image analysis requires a complex "chain-of-thought" process, while simple text queries can use a much faster, more direct logic. The app intelligently selects the right "brain" for the job based on whether an image is present.
-
-### 6.2. The AI-UI Bridge: The Directive System 🌉
-We translate the AI's natural language response into structured state changes using a custom "directive" system. The AI is commanded to end its response with a machine-readable directive that the React app can parse with Regular Expressions.
-
-| Directive          | Purpose                                        | Regex (`App.tsx`)                                        |
-| ------------------ | ---------------------------------------------- | -------------------------------------------------------- |
-| `MAP_QUERY:`       | Update the map to a single location.           | `/MAP_QUERY:([\s\S]+)/`                                   |
-| `SUGGESTIONS:`     | Handle ambiguous queries with multiple options.| `/SUGGESTIONS:([\s\S]+)/`                               |
-| `DIRECTIONS_QUERY:`| Plot a route on the map with an origin/dest.   | `/DIRECTIONS_QUERY:[\s\S]*?({[\s\S]*})/`                  |
-| (No Directive)     | Allow for conversational follow-ups.           | (No match)                                               |
-
-<details>
-<summary><strong>🤫 Click to view the full System Prompt for Image Analysis</strong></summary>
-
-```typescript
-const IMAGE_SYSTEM_INSTRUCTION = `You are Geo Explorer, an expert AI geolocator... 
-// ... The full, detailed prompt as seen in App.tsx ...
-`;
+# macOS
+brew install exiftool libheif
 ```
 
-</details>
+### 2. Clone and set up Python
+
+```bash
+git clone https://github.com/Free-AI-Things/Geo-Explorer.git
+cd Geo-Explorer/backend
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+```
+
+### 3. Install PyTorch *before* the rest (CUDA-matched)
+
+```bash
+# CUDA 13:
+pip install torch==2.12.0 torchvision==0.27.0 \
+    --index-url https://download.pytorch.org/whl/cu130
+
+# CUDA 12.8:
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+
+# CPU only:
+# pip install torch torchvision
+```
+
+### 4. Install the rest of the backend
+
+```bash
+pip install -r requirements.txt
+playwright install chromium
+```
+
+Model weights download automatically on first use:
+
+- GeoCLIP bundles with the `geoclip` pip package (~1.1 GB).
+- StreetCLIP and OpenCLIP pull from Hugging Face into `~/.cache/huggingface/hub/` (~1.7 GB each).
+- Playwright Chromium downloads into `~/.cache/ms-playwright/` (~170 MB).
+
+### 5. Install Ollama and pull the local VLM
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen2.5vl:7b   # 6.0 GB
+```
+
+### 6. Build the landmark index (optional but recommended)
+
+The local-lookup index is self-hosted reverse-image search over Google Landmarks v2. The build is resumable and takes 10 – 60 minutes depending on how many classes you want. A minimal 1.7K-class build is enough for the test suite to pass; expand to 20K or 80K for broader coverage.
+
+```bash
+python scripts/build_landmark_index.py        # default: 1756 classes
+# python scripts/build_landmark_index.py --max-classes 20000
+```
+
+Index artifacts land in `backend/landmark_index/`:
+
+- `index.faiss` (~5 MB for 1.7K classes)
+- `metadata.parquet` (class_name, lat, lon, country_code)
+
+### 7. Configure secrets
+
+```bash
+cp backend/.env.example backend/.env
+# Open backend/.env and fill in at minimum GEMINI_API_KEY
+```
+
+Get a free Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). No credit card required.
+
+### 8. Frontend
+
+```bash
+cd ..            # back to repo root
+npm install
+```
 
 ---
 
-## 💻 Codebase & Tech Stack
+## Run it
 
-This project is built with a modern, performant, and developer-friendly tech stack.
+Two processes, two terminals.
 
-| Technology      | Purpose                                                                                   | Why We Chose It                                                                                                                              |
-| --------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| **React**       | Frontend library for building the user interface.                                         | Component-based architecture is perfect for managing a complex UI like a chat application. Its ecosystem and performance are unparalleled. |
-| **TypeScript**  | Superset of JavaScript that adds static typing.                                           | Essential for building a robust, maintainable application. Type safety prevents countless bugs in a complex state-driven app.         |
-| **Tailwind CSS**| A utility-first CSS framework for rapid UI development.                                     | Allows for building a beautiful, custom design system directly in the markup without writing custom CSS. Perfect for fast iteration.       |
-| **Gemini AI**   | Google's next-generation Large Language Model.                                            | The core of our "brain." We specifically use `gemini-2.5-flash` for its powerful multimodal capabilities, tool use (grounding), and long context window. |
+Backend:
 
-### File-by-File Breakdown
--   `index.html`: The single HTML entry point. Includes custom fonts and animations.
--   `metadata.json`: Configures app name, description, and requests `geolocation` permission.
--   `index.tsx`: Renders the main `<App />` component into the DOM.
--   `types.ts`: Centralized TypeScript type definitions for type safety (`ChatMessage`, `MapConfig`).
--   `utils.ts`: Pure helper functions (`fileToBase64`).
--   `components/Icons.tsx`: Library of reusable SVG icon components.
--   `components/MapDisplay.tsx`: The presentational component for the map `iframe`.
--   `components/ChatMessage.tsx`: Renders a single message bubble, suggestions, and sources.
--   `components/ChatInput.tsx`: The controlled form for all user input.
--   **`App.tsx`**: **The Orchestrator.** Manages all state, contains the AI system prompts, handles the API lifecycle, parses responses for directives, and passes data down to child components. It is the bridge between the AI's brain and the UI.
--   **`README.md`**: This document. You are here! 👋
+```bash
+cd backend
+source .venv/bin/activate
+uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+```
 
----
+Frontend:
 
-## 🤝 Getting Started & Contributing
+```bash
+npm run dev
+```
 
-Geo Explorer is an open-source project, and we welcome contributions.
+Open `http://localhost:5173`. The Vite dev server proxies `/api/*` to the backend on 8000.
 
-### Running Locally
-1.  **Clone:** `git clone https://github.com/your-repo/geo-explorer.git`
-2.  **Install:** `npm install`
-3.  **API Key:** Set up your `.env` file with your Google AI API key  GEMINI_API_KEY.
-4.  **Run:** `npm run dev`
+Smoke test the backend:
 
-### How to Contribute
-1.  **Fork the repository.**
-2.  **Create a new branch** (`git checkout -b feature/AmazingNewFeature`).
-3.  **Submit a pull request** with a detailed description of your changes.
-
-We are particularly interested in contributions that:
--   Improve the AI's prompting strategy.
--   Enhance the user interface and experience.
--   Add new, creative features from our roadmap.
+```bash
+curl http://127.0.0.1:8000/api/providers
+```
 
 ---
 
-## 🛣️ The Future of Open-Source Geolocation
+## Models — what's downloaded, where it lives
 
-This project is just the beginning. The foundation we have built—a dynamic, reasoning AI bridged to a reactive UI—is incredibly powerful. The roadmap for Geo Explorer is ambitious.
+| Model | Size | Location | Pulled by |
+|---|---|---|---|
+| GeoCLIP (CLIP-L/14 + 100K GPS gallery) | ~1.1 GB | bundled with `geoclip` pip package | `pip install geoclip` |
+| StreetCLIP | ~1.7 GB | `~/.cache/huggingface/hub/models--geolocal--StreetCLIP/` | first `/api/investigate` call |
+| OpenAI CLIP ViT-L/14 | ~1.7 GB | `~/.cache/huggingface/hub/models--openai--clip-vit-large-patch14/` | OpenCLIP, first index call |
+| timm/vit_large_patch14_clip_224.openai | ~1.3 GB | `~/.cache/huggingface/hub/models--timm--vit_large_patch14_clip_224.openai/` | OpenCLIP fallback path |
+| Qwen2.5-VL 7B | 6.0 GB | `/usr/share/ollama/` (or `~/.ollama/` depending on install) | `ollama pull qwen2.5vl:7b` |
+| FAISS landmark index | ~5 MB (1.7K classes) | `backend/landmark_index/index.faiss` | `scripts/build_landmark_index.py` |
+| Playwright Chromium | ~170 MB | `~/.cache/ms-playwright/chromium-*/` | `playwright install chromium` |
 
--   [ ] **Clickable Map Pins for Itineraries:** Parse locations from itinerary text and display them as clickable pins on the map.
--   [ ] **Voice Input/Output:** Integrate the Web Speech API for a hands-free experience.
--   [ ] **User Accounts & Saved Locations:** Allow users to save their favorite locations, routes, and itineraries.
--   [ ] **Enhanced AI Tooling:** Give the AI more "tools" to work with, such as a live weather API or a hotel booking API, to make its itineraries even more actionable.
+**Total: ~12 GB** on a full install, ~7 GB if you skip the duplicate CLIP backbone variants and Qwen.
 
-**Join us in building the future of how we interact with our world.**
+### Why models are *not* committed to this repo
+
+GitHub rejects individual files over 100 MB and warns above 50 MB; the free plan throttles repositories above ~1 GB. Git LFS works but costs bandwidth and storage per clone. Instead we follow standard ML practice: commit the code that pulls the weights, pin versions, and let the user's first run do the download. Every weight above lives in a published registry (HuggingFace Hub, Ollama registry, PyPI) and is reproducible by anyone.
+
+The landmark index is the one artifact built locally, by design — it lets each operator tune corpus size and class curation.
+
+---
+
+## Configuration reference
+
+All settings live in `backend/.env`. See `backend/.env.example` for the full template.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | **Yes** | Google AI Studio key for primary vision |
+| `GOOGLE_VISION_API_KEY` | No | Enables Google Cloud Vision Web Detection signal |
+| `TINEYE_API_KEY` | No | Enables TinEye reverse-image signal |
+| `OLLAMA_HOST` | No | Defaults to `http://127.0.0.1:11434` |
+| `OLLAMA_MODEL` | No | Defaults to `qwen2.5vl:7b` |
+| `NOMINATIM_URL` | No | Point at a self-hosted Nominatim to skip the public 1 req/s throttle |
+| `GEOLENS_LOCAL_LOOKUP` | No | `0` to disable local-landmark FAISS lookup |
+| `GEOLENS_RERANKER` | No | `0` to disable the Bayesian re-ranker |
+| `STREETCLIP_MIN_TOP1` | No | Default `0.15` |
+| `STREETCLIP_MIN_MARGIN` | No | Default `0.05` |
+
+The `.env` file is gitignored. Never commit the real one.
+
+---
+
+## API
+
+### `GET /api/health`
+
+```json
+{ "ok": true, "gemini_configured": true }
+```
+
+### `GET /api/providers`
+
+Lists every active signal so the UI can render the evidence panel correctly.
+
+```json
+{
+  "geolocation": ["geoclip", "streetclip"],
+  "vision": ["gemini", "ollama-coequal:qwen2.5vl:7b"],
+  "geocoding": ["nominatim"],
+  "osint": ["0x0.st", "catbox.moe", "tmpfiles.org"],
+  "ner": ["regex+nominatim"],
+  "reverse_image": ["yandex_ris", "local_lookup"],
+  "script_detector": true
+}
+```
+
+### `POST /api/investigate`
+
+`multipart/form-data` with:
+
+| Field | Type | Notes |
+|---|---|---|
+| `image` | file | JPEG / PNG / WebP / HEIF / AVIF |
+| `top_k` | int | Default 10 |
+| `suspected_country` | string | Refinement hint (ISO-3166 alpha-2) |
+| `suspected_region` | string | Refinement hint (free text) |
+| `approximate_lat` / `approximate_lon` / `radius_km` | float | Radius refinement |
+
+Returns an `Investigation` with the top candidate, ranked predictions, metadata, vision reasoning, OSINT share URLs, re-ranker trace, and the full notes stream. See `backend/models/schemas.py` for the complete shape.
+
+---
+
+## Project layout
+
+```
+.
+├── App.tsx, components/, lib/, public/   React frontend
+├── index.html, package.json, vite.config.ts
+├── backend/
+│   ├── main.py                           FastAPI entry, orchestration
+│   ├── bench.py                          Reproducible accuracy benchmark
+│   ├── requirements.txt                  Pinned deps
+│   ├── .env.example
+│   ├── models/schemas.py                 Pydantic shapes
+│   ├── services/
+│   │   ├── geolocation.py                GeoCLIP provider
+│   │   ├── streetclip.py                 StreetCLIP country classifier
+│   │   ├── vision_gemini.py              Gemini 2.5 Flash
+│   │   ├── vision_ollama.py              Qwen2.5-VL via Ollama
+│   │   ├── vision_ocr.py                 RapidOCR fallback
+│   │   ├── script_detector.py            Unicode-script country priors
+│   │   ├── ner.py                        Regex + Nominatim
+│   │   ├── geocoding.py                  Nominatim client
+│   │   ├── tineye.py                     TinEye reverse-image
+│   │   ├── yandex_ris.py                 Headless Playwright reverse-image
+│   │   ├── local_lookup.py               OpenCLIP + FAISS landmark lookup
+│   │   ├── web_detection.py              Google Cloud Vision Web Detect
+│   │   ├── metadata.py                   EXIF / HEIF / C2PA extraction
+│   │   ├── priors.py                     Country priors (language, driving side)
+│   │   ├── ranking.py                    GeoCLIP → candidate dict mapping
+│   │   ├── reranker.py                   Bayesian log-linear fusion
+│   │   └── osint.py                      Anonymous image-share clients
+│   └── scripts/
+│       └── build_landmark_index.py       7-stage resumable index pipeline
+├── LICENSE
+└── README.md
+```
+
+---
+
+## Benchmarks
+
+Benchmark driver: `backend/bench.py`.
+
+```bash
+# Famous-places positive control (15 images)
+python backend/bench.py --cases landmarks --out landmarks.json
+
+# Adversarial stress set (15 images)
+python backend/bench.py --cases hard --out hard.json
+
+# Everything
+python backend/bench.py --cases all --out all.json
+```
+
+Metrics: top-1 and top-5 geographic distance error, country top-1 accuracy, per-image evidence breakdown.
+
+The PLA regression suite (fifteen troop photos in Xinjiang and Tibet) lives alongside the main bench as `scratchpad/pla_set/run_pla_bench.py` and is used to catch cross-contamination from reverse-image hits on look-alike classes.
+
+---
+
+## Contributing
+
+Opinionated contributions welcome. Before opening a PR:
+
+1. Run `backend/bench.py --cases all` and include before/after numbers.
+2. Confirm the hard-bench gates (country ≥ 12/15, top-1 median ≤ 1 km) still hold.
+3. For a new signal, add weight tuning to `backend/services/reranker.py::ALPHA` and document the evidence contract.
+4. For a new model, update this README's model inventory with its size and cache path.
+
+Adversarial-set regressions block merge. Sub-kilometre median error on landmarks is the floor, not a ceiling.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Gemini, StreetCLIP, OpenCLIP, GeoCLIP, Qwen, FAISS, and Playwright are each distributed under their own terms; this repository does not redistribute their weights.

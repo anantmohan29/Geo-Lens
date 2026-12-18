@@ -623,33 +623,51 @@ async def investigate(
                 m0 = lr.matches[0] if lr.matches else None
                 top_match_cc = (m0.get("country_code") or "").upper() if m0 else ""
                 top_cos = float(m0.get("cos_sim") or 0.0) if m0 else 0.0
+                second_cos = (float(lr.matches[1].get("cos_sim") or 0.0)
+                              if len(lr.matches) > 1 else 0.0)
+                cos_margin = top_cos - second_cos
                 notes.append(
                     f"Local lookup: {len(lr.matches)} hits, "
                     f"top_cc={top_cc_ll} ({top_p_ll:.0%}) entity={lr.top_entity or '-'} "
-                    f"(cos={top_cos:.2f}, entity_cc={top_match_cc or '-'})"
+                    f"(cos={top_cos:.2f}, margin={cos_margin:.3f}, "
+                    f"entity_cc={top_match_cc or '-'})"
                 )
-                # Confidence = top inferred-country share. A diffuse distribution
-                # (ES 28% / IN 24% / IR 23% / PS 11% for Souq Waqif) drops below
-                # the reranker's MIN_CONFIDENCE=0.5 floor and is cleanly dropped;
-                # a spiked one (CN 99% for Mutianyu) fires at full weight. Keeps
-                # local_lookup from strong-voting a wrong country just because
-                # it had 10 matches.
-                extra_rerank_evidence.append(reranker.EvidenceItem(
-                    source="local_lookup",
-                    distribution=dict(lr.inferred_countries),
-                    confidence=float(top_p_ll),
-                    label=f"Local landmark: {lr.top_entity or top_cc_ll} ({top_p_ll:.0%})",
-                    detail=f"CLIP+FAISS kNN over GLDv2 ({len(lr.matches)} neighbours).",
-                ))
-                # Landmark-pin injection: only when the top match's country
-                # AGREES with the inferred-top country AND cos_sim ≥ 0.35.
-                # The agreement check catches the "one strong wrong-country
-                # match + many weaker right-country matches" failure mode
-                # (Red Square → Maidan Nezalezhnosti UA 0.86 single hit while
-                # inferred top is RU 63%; Souq Waqif → Shazdeh Garden IR 0.82
-                # single hit while inferred top is ES 28%). Without this, the
-                # tier-1 landmark pin pulls top-1 to the wrong country/coord.
-                if (m0 is not None and top_cos >= 0.35
+                # Gate the EvidenceItem on the same margin criteria as the
+                # landmark-pin. Without this, local_lookup's country-prior vote
+                # fires on low-margin kNN hits (e.g. a PLA soldier photo where
+                # top_cos=0.59, margin=0.005, entity=Mount Putuo) and drags the
+                # Bayesian re-ranker toward a wrong country even though no pin
+                # is injected. PLA bench regressed from 12/15 → 10/14 country
+                # until this gate was added. The notes line above stays out of
+                # the gate so the debug trail still shows what was seen.
+                if top_cos >= 0.50 and cos_margin >= 0.05:
+                    extra_rerank_evidence.append(reranker.EvidenceItem(
+                        source="local_lookup",
+                        distribution=dict(lr.inferred_countries),
+                        confidence=float(top_p_ll),
+                        label=f"Local landmark: {lr.top_entity or top_cc_ll} ({top_p_ll:.0%})",
+                        detail=f"CLIP+FAISS kNN over GLDv2 ({len(lr.matches)} neighbours).",
+                    ))
+                else:
+                    notes.append(
+                        f"Local lookup: evidence suppressed "
+                        f"(top_cos={top_cos:.2f}, margin={cos_margin:.3f} below guard)"
+                    )
+                # Landmark-pin injection: only fire when all four hold —
+                #   (a) top match's country agrees with the inferred-top country
+                #   (b) top cos_sim ≥ 0.50 (absolute confidence floor)
+                #   (c) top_cos - second_cos ≥ 0.05 (margin over the runner-up)
+                #   (d) coords present on the top match
+                # The agreement check (a) catches the "one strong wrong-country
+                # match + many weaker right-country matches" case. The margin
+                # check (c) catches the semantic-lookalike-near-tie case — e.g.
+                # Red Square → Church of the Saviour on the Blood (cos=0.862,
+                # margin 0.004), where the top is in the right country but the
+                # wrong instance 634 km away, which flipped top-1 median error
+                # from 0.88 km to 34.5 km before this guard was added.
+                if (m0 is not None
+                        and top_cos >= 0.50
+                        and cos_margin >= 0.05
                         and top_match_cc and top_match_cc == top_cc_ll
                         and m0.get("lat") is not None and m0.get("lon") is not None):
                     predictions.append(GeoPrediction(
